@@ -23,6 +23,7 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
+import javax.servlet.ServletContextEvent;
 import javax.websocket.CloseReason;
 import javax.websocket.CloseReason.CloseCode;
 import javax.websocket.CloseReason.CloseCodes;
@@ -41,6 +42,7 @@ import org.junit.Test;
 import org.apache.juli.logging.Log;
 import org.apache.juli.logging.LogFactory;
 import org.apache.tomcat.websocket.WebSocketBaseTest;
+import org.apache.tomcat.websocket.WsSession;
 
 /**
  * Test the behavior of closing websockets under various conditions.
@@ -265,6 +267,33 @@ public class TestClose extends WebSocketBaseTest {
     }
 
 
+    /*
+     * A client that never responds to the close message sent by the server
+     * must not be able to keep the connection open indefinitely.
+     */
+    @Test
+    public void testServerCloseNoClientCloseResponse() throws Exception {
+        startServer(NoCloseResponseEndpointConfig.class);
+
+        TesterWsClient client = new TesterWsClient("localhost", getPort());
+        client.httpUpgrade(BaseEndpointConfig.PATH);
+        // Any message triggers a server initiated close
+        client.sendTextMessage("Test");
+
+        awaitOnClose(CloseCodes.NORMAL_CLOSURE);
+
+        // The client never sends the close response. The server should close
+        // the connection once the session close timeout expires.
+        try {
+            Assert.assertTrue("Server did not close the connection",
+                    client.awaitServerClose(15000));
+            Assert.assertTrue(NoCloseResponseEndpoint.serverSession.isClosed());
+        } finally {
+            client.closeSocket();
+        }
+    }
+
+
     public static class TestEndpoint {
 
         @OnOpen
@@ -320,6 +349,62 @@ public class TestClose extends WebSocketBaseTest {
         @Override
         protected Class<?> getEndpointClass() {
             return TestEndpoint.class;
+        }
+
+    }
+
+
+    public static class NoCloseResponseEndpoint {
+
+        // Yes, a static variable is a hack.
+        private static volatile WsSession serverSession;
+
+        @OnOpen
+        public void onOpen(Session session) {
+            serverSession = (WsSession) session;
+            // Set a short session close timeout (milliseconds)
+            session.getUserProperties().put(
+                    org.apache.tomcat.websocket.Constants.SESSION_CLOSE_TIMEOUT_PROPERTY,
+                    Long.valueOf(1000));
+        }
+
+        @OnMessage
+        public void onMessage(Session session, String message) throws IOException {
+            log.info("Message received: " + message);
+            session.close();
+        }
+
+        @OnError
+        public void onError(Throwable t) {
+            log.info("onError", t);
+            events.onErrorThrowable = t;
+            events.onErrorCalled.countDown();
+        }
+
+        @OnClose
+        public void onClose(CloseReason cr) {
+            log.info("onClose: " + cr);
+            events.closeReason = cr;
+            events.onCloseCalled.countDown();
+        }
+    }
+
+
+    public static class NoCloseResponseEndpointConfig extends BaseEndpointConfig {
+
+        @Override
+        public void contextInitialized(ServletContextEvent sce) {
+            super.contextInitialized(sce);
+            WsServerContainer sc = (WsServerContainer) sce.getServletContext().getAttribute(
+                    Constants.SERVER_CONTAINER_SERVLET_CONTEXT_ATTRIBUTE);
+            // Check the session close timeout every time the background
+            // process runs
+            sc.setProcessPeriod(0);
+        }
+
+        @Override
+        protected Class<?> getEndpointClass() {
+            return NoCloseResponseEndpoint.class;
         }
 
     }

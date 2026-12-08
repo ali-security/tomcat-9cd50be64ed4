@@ -18,8 +18,11 @@ package org.apache.tomcat.websocket.server;
 
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.Socket;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 
 import javax.websocket.CloseReason.CloseCode;
@@ -90,6 +93,30 @@ public class TesterWsClient {
         // SO_LINGER sends a TCP RST when timeout expires
         socket.setSoLinger(true, 0);
         socket.close();
+    }
+
+    /*
+     * Read (and discard) any data sent by the server until the server closes
+     * the connection or the timeout expires. Returns true if the server closed
+     * the connection before the timeout expired.
+     */
+    public boolean awaitServerClose(long timeoutMillis) throws IOException {
+        InputStream is = socket.getInputStream();
+        byte[] buf = new byte[1024];
+        long end = System.currentTimeMillis() + timeoutMillis;
+        while (System.currentTimeMillis() < end) {
+            try {
+                if (is.read(buf) == -1) {
+                    return true;
+                }
+            } catch (SocketTimeoutException e) {
+                // Server has not closed the connection yet
+            } catch (SocketException e) {
+                // Connection reset by the server
+                return true;
+            }
+        }
+        return false;
     }
 
     private void write(byte[] bytes) throws IOException {

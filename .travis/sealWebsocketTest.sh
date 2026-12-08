@@ -51,7 +51,20 @@ rm -rf "$LOGDIR"
 set +e
 # Ant output goes to a file (Travis caps job logs at 4MB); per-suite results
 # are printed from the JUnit reports below.
-ant -Dtest.name="${TEST_NAME}" test-nio test-nio2 > ant-test.log 2>&1
+# Sessions whose peer never answers the close message now stay registered until
+# the WebSocket session close timeout (30s, CVE-2024-23672) expires, so the run
+# can exceed Travis' 10 minute no-output limit; print a heartbeat meanwhile.
+ant -Dtest.name="${TEST_NAME}" test-nio test-nio2 > ant-test.log 2>&1 &
+ANT_PID=$!
+SECS=0
+while kill -0 "$ANT_PID" 2>/dev/null; do
+    sleep 10
+    SECS=$((SECS + 10))
+    if [ $((SECS % 300)) -eq 0 ]; then
+        echo "ant test still running (${SECS}s)..."
+    fi
+done
+wait "$ANT_PID"
 ANT_RC=$?
 set +x
 grep -E '\[junit\] (Running|Tests run)' ant-test.log
