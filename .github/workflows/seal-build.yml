@@ -1,0 +1,42 @@
+name: seal-build
+
+# Build-and-pack only: produces the tomcat-embed-websocket jar. The test suite
+# runs on Travis (.travis.yml).
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ant
+        run: sudo apt-get update && sudo apt-get install -y ant
+      # JDK 11 javac with build.xml's release=8 reproduces the published
+      # classes byte-for-byte (JDK 8 javac orders the constant pool differently).
+      - name: Select the runner's preinstalled Temurin JDK 11
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_11_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_11_X64/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/tomcat-build-libs
+          key: tomcat-build-libs-${{ hashFiles('build.properties.default') }}
+      - name: Build embed jars
+        run: |
+          printf 'base.path=%s\n' "$RUNNER_TEMP/tomcat-build-libs" > build.properties
+          java -version
+          ant -version
+          # year= pins the NOTICE copyright line (build.xml stamps the build
+          # date's year) to the 9.0.63 release year.
+          ant -noinput -Dyear=2022 embed-jars
+          VERSION="$(sed -n 's/^version\.major=//p' build.properties.default | tr -d '[:space:]').$(sed -n 's/^version\.minor=//p' build.properties.default | tr -d '[:space:]').$(sed -n 's/^version\.build=//p' build.properties.default | tr -d '[:space:]')"
+          mkdir -p seal-dist
+          cp output/embed/tomcat-embed-websocket.jar "seal-dist/tomcat-embed-websocket-${VERSION}.jar"
+          ls -l seal-dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tomcat-embed-websocket
+          path: seal-dist/*.jar
+          if-no-files-found: error
